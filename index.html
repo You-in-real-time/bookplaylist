@@ -50,7 +50,7 @@ body.playing #cd{animation-play-state:running}
 
 #meta{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:16px;
   font-family:"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",sans-serif;font-size:clamp(13px,2.6vw,16px);
-  padding-bottom:18px}
+  padding-bottom:0}
 #songinfo,#work{opacity:0;transition:opacity 1.6s ease}
 #songinfo.show,#work.show{opacity:1}
 #songinfo{margin-top:24px;text-align:center}
@@ -66,7 +66,17 @@ body.playing #cd{animation-play-state:running}
 #pp .i-pause{display:none}
 body.playing #pp .i-play{display:none}
 body.playing #pp .i-pause{display:block}
+#seek{padding:16px 0 10px;touch-action:none;cursor:pointer}
 #bar{height:1px;background:var(--line);position:relative}
+#thumb{position:absolute;top:50%;left:0;width:11px;height:11px;border-radius:50%;background:var(--ink);transform:translate(-50%,-50%)}
+#times{display:flex;justify-content:space-between;margin-top:8px;font-family:"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+  font-size:11px;letter-spacing:.04em;color:var(--mute);font-variant-numeric:tabular-nums}
+#rep{width:48px;height:48px;display:flex;align-items:center;justify-content:center;margin-left:-13px;justify-self:start;color:var(--ink)}
+#rep svg{width:22px;height:22px;fill:currentColor}
+#rep .one{display:none}
+#rep[data-mode="one"] .all{display:none}
+#rep[data-mode="one"] .one{display:block}
+#rep[data-mode="off"]{opacity:.4}
 #fill{position:absolute;left:0;top:0;height:1px;width:0;background:var(--ink)}
 
 #list{position:fixed;inset:0;background:rgba(222,231,235,.9);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);padding:max(7vh,env(safe-area-inset-top)) 9vw 5vh;
@@ -102,7 +112,10 @@ body.playing #pp .i-pause{display:block}
   </div>
   <div>
     <div id="meta">
-      <div></div>
+      <button id="rep" type="button" data-mode="all" aria-label="전체 반복">
+        <svg class="all" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>
+        <svg class="one" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z"/></svg>
+      </button>
       <div id="ctrl">
         <button id="prev" type="button" aria-label="이전 곡"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
         <button id="pp" type="button" aria-label="재생 또는 일시정지">
@@ -113,7 +126,8 @@ body.playing #pp .i-pause{display:block}
       </div>
       <button id="list-btn" type="button">목록</button>
     </div>
-    <div id="bar"><div id="fill"></div></div>
+    <div id="seek" aria-label="재생 위치"><div id="bar"><div id="fill"></div><div id="thumb"></div></div></div>
+    <div id="times"><span id="tcur">0:00</span><span id="tdur">0:00</span></div>
   </div>
 </main>
 
@@ -126,7 +140,16 @@ body.playing #pp .i-pause{display:block}
 
 var $ = function(id){return document.getElementById(id)};
 var audio = new Audio(); audio.preload = "auto";
-var idx = 0, fake = null, fakeT = 0, idleTimer = null, usingFake = false;
+var idx = 0, fake = null, fakeT = 0, idleTimer = null, usingFake = false, seeking = false, repeatMode = "all";
+
+function fmt(t){ t = Math.max(0, Math.floor(t || 0)); return Math.floor(t / 60) + ":" + ("0" + (t % 60)).slice(-2); }
+function setProgress(r, cur, dur){
+  r = Math.min(Math.max(r || 0, 0), 1);
+  $("fill").style.width = (r * 100) + "%";
+  $("thumb").style.left = (r * 100) + "%";
+  $("tcur").textContent = fmt(cur);
+  $("tdur").textContent = fmt(dur);
+}
 
 function render(i){
   var t = TRACKS[i], fade = [$("sentence"), $("work"), $("songinfo")];
@@ -155,7 +178,7 @@ function render(i){
 function play(i){
   idx = (i + TRACKS.length) % TRACKS.length;
   clearInterval(fake); fake = null; usingFake = false;
-  render(idx);
+  render(idx); setProgress(0, 0, 0);
   audio.src = TRACKS[idx].file;
   var p = audio.play();
   if (p && p.catch) p.catch(startFake);
@@ -170,8 +193,8 @@ function runFake(){
   spin(true);
   fake = setInterval(function(){
     fakeT += .25;
-    $("fill").style.width = (fakeT / PREVIEW_SECONDS * 100) + "%";
-    if (fakeT >= PREVIEW_SECONDS){ play(idx + 1); }
+    if (!seeking) setProgress(fakeT / PREVIEW_SECONDS, fakeT, PREVIEW_SECONDS);
+    if (fakeT >= PREVIEW_SECONDS){ trackEnded(); }
   }, 250);
 }
 function togglePlay(){
@@ -186,9 +209,22 @@ function spin(on){ document.body.classList.toggle("playing", on); }
 audio.addEventListener("playing", function(){ spin(true); });
 audio.addEventListener("pause", function(){ spin(false); });
 audio.addEventListener("error", startFake);
-audio.addEventListener("ended", function(){ play(idx + 1); });
+function trackEnded(){
+  if (repeatMode === "one"){
+    if (usingFake){ fakeT = 0; } else { audio.currentTime = 0; audio.play(); }
+    return;
+  }
+  if (repeatMode === "off" && idx === TRACKS.length - 1){
+    if (usingFake){ clearInterval(fake); fake = null; fakeT = 0; spin(false); setProgress(0, 0, PREVIEW_SECONDS); }
+    else { audio.pause(); audio.currentTime = 0; setProgress(0, 0, audio.duration); }
+    return;
+  }
+  play(idx + 1);
+}
+audio.addEventListener("ended", trackEnded);
+audio.addEventListener("loadedmetadata", function(){ $("tdur").textContent = fmt(audio.duration); });
 audio.addEventListener("timeupdate", function(){
-  if (audio.duration) $("fill").style.width = (audio.currentTime / audio.duration * 100) + "%";
+  if (!seeking && audio.duration) setProgress(audio.currentTime / audio.duration, audio.currentTime, audio.duration);
 });
 
 /* 목록 */
@@ -215,7 +251,7 @@ function goHome(){
   clearInterval(fake); fake = null; usingFake = false;
   audio.pause(); audio.currentTime = 0;
   spin(false);
-  $("fill").style.width = "0%";
+  setProgress(0, 0, 0);
   $("start").style.display = "";
 }
 
@@ -229,6 +265,31 @@ $("list-btn").onclick = openList;
 $("prev").onclick = function(){ play(idx - 1); };
 $("next").onclick = function(){ play(idx + 1); };
 $("pp").onclick = togglePlay;
+
+/* 반복: 전체 반복 → 한 곡 반복 → 반복 안 함 */
+var MODES = ["all", "one", "off"], MODE_LABEL = { all:"전체 반복", one:"한 곡 반복", off:"반복 안 함" };
+$("rep").onclick = function(){
+  repeatMode = MODES[(MODES.indexOf(repeatMode) + 1) % MODES.length];
+  this.setAttribute("data-mode", repeatMode);
+  this.setAttribute("aria-label", MODE_LABEL[repeatMode]);
+};
+
+/* 재생 위치 바: 누르거나 끌어서 이동 */
+function seekTo(e){
+  var r = $("bar").getBoundingClientRect();
+  var x = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1);
+  if (usingFake){ fakeT = x * PREVIEW_SECONDS; setProgress(x, fakeT, PREVIEW_SECONDS); }
+  else if (audio.duration){ audio.currentTime = x * audio.duration; setProgress(x, audio.currentTime, audio.duration); }
+}
+$("seek").addEventListener("pointerdown", function(e){
+  seeking = true;
+  try{ this.setPointerCapture(e.pointerId); }catch(err){}
+  seekTo(e);
+});
+$("seek").addEventListener("pointermove", function(e){ if (seeking) seekTo(e); });
+["pointerup", "pointercancel"].forEach(function(n){
+  $("seek").addEventListener(n, function(){ seeking = false; });
+});
 $("list").addEventListener("touchstart", poke);
 $("list").addEventListener("scroll", poke);
 
